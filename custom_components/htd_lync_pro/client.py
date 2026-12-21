@@ -235,6 +235,9 @@ class HtdLyncClient:
             self.firmware = msg.version
             self._notify(None)
         elif isinstance(msg, p.ZoneStatusMsg):
+            # The unit is demonstrably alive; treat any status echo as
+            # "ready" even on firmware that never answers the ID query.
+            self._id_received.set()
             if msg.doorbell_signature:
                 _LOGGER.info(
                     "Doorbell signature in zone %d status (D1-D4: %s) - "
@@ -263,6 +266,7 @@ class HtdLyncClient:
                 self.zone(msg.zone).source_names[msg.source] = msg.name
                 self._notify(msg.zone)
         elif isinstance(msg, p.KeypadExistMsg):
+            self._id_received.set()
             self.detected_zones = msg.zones
             self._notify(None)
         elif isinstance(msg, p.Mp3Msg):

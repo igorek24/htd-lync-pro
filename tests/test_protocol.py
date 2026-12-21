@@ -144,6 +144,41 @@ def test_parse_id_and_firmware():
     assert msgs and isinstance(msgs[0], p.FirmwareMsg)
 
 
+def test_parse_bare_id_with_space():
+    # Some units spell the model "Lync 6" even in the bare ID reply.
+    parser = p.LyncProtocolParser()
+    msgs = parser.feed(b"Lync 6\x00")
+    assert msgs and isinstance(msgs[0], p.IdMsg) and msgs[0].model == "Lync6"
+
+
+def test_parse_id_from_config_block_tail():
+    # Verbatim tail of the 0x0C dump from a real Lync 6 behind a GW-SL1
+    # gateway: an unframed, FF-separated config block (device name, model,
+    # factory zone names).  It must yield the model, not a bogus MP3-off.
+    parser = p.LyncProtocolParser()
+    tail = bytes.fromhex(
+        "02000014"                      # header; 0x14 would be RSP_MP3_OFF
+        "446576696365204e6f7420466f756e64"  # "Device Not Found"
+        "ffff"
+        "4c796e632036"                  # "Lync 6"
+        "ff5a6f6e6520315a6f6e6520325a6f6e652033"  # "Zone 1Zone 2Zone 3"
+        "5a6f6e00bd"                    # "Zon" + NUL + checksum
+    )
+    msgs = parser.feed(tail)
+    assert any(isinstance(m, p.IdMsg) and m.model == "Lync6" for m in msgs)
+    assert not any(isinstance(m, p.Mp3Msg) for m in msgs)
+    assert not parser._buf  # fully consumed
+
+
+def test_real_mp3_off_still_parses():
+    # A genuine MP3-off frame carries no FF separators.
+    parser = p.LyncProtocolParser()
+    body = bytes([0x02, 0x00, 0x00, 0x14])
+    frame = body + b"\x00" + bytes([p.checksum(body)])
+    msgs = parser.feed(frame)
+    assert msgs and isinstance(msgs[0], p.Mp3Msg) and msgs[0].event == "off"
+
+
 def test_parse_zone_name():
     parser = p.LyncProtocolParser()
     name = b"Kitchen\x00\x00\x00"

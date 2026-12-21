@@ -388,6 +388,24 @@ def _ascii(data: bytes) -> str:
     return data.split(b"\x00", 1)[0].decode("ascii", errors="replace").strip()
 
 
+# Model markers found in the unframed config block at the tail of the 0x0C
+# dump. Real captures show "Lync 6" (with a space); the bare-ASCII ID reply
+# may also arrive space-less.
+_CONFIG_MODEL_MARKERS = (
+    (b"Lync 12", "Lync12"),
+    (b"Lync12", "Lync12"),
+    (b"Lync 6", "Lync6"),
+    (b"Lync6", "Lync6"),
+)
+
+
+def _model_from_config(payload: bytes) -> str | None:
+    for marker, model in _CONFIG_MODEL_MARKERS:
+        if marker in payload:
+            return model
+    return None
+
+
 class LyncProtocolParser:
     """Incremental parser: feed raw bytes, get complete messages back.
 
@@ -416,14 +434,22 @@ class LyncProtocolParser:
         if not buf:
             return None, 0
 
-        # Bare ASCII ID reply ("Lync6" / "Lync12"), possibly NUL padded.
+        # Bare ASCII ID reply ("Lync6" / "Lync12", possibly spelled "Lync 6"
+        # or NUL padded).
         if buf[0] == 0x4C:  # 'L'
             text = bytes(buf)
             if text.startswith(b"Lync"):
-                if b"Lync12" in text[:8]:
-                    return IdMsg("Lync12"), 6
-                if b"Lync6" in text[:8]:
-                    return IdMsg("Lync6"), 5
+                token = bytearray()
+                for b in text[:12]:
+                    if chr(b).isalnum() or b == 0x20:
+                        token.append(b)
+                    else:
+                        break
+                compact = bytes(token).replace(b" ", b"")
+                if compact.startswith(b"Lync12"):
+                    return IdMsg("Lync12"), len(token)
+                if compact.startswith(b"Lync6"):
+                    return IdMsg("Lync6"), len(token)
                 if len(buf) < 8:
                     return None, 0  # wait for more bytes
             return None, 1  # not an ID message, skip
@@ -444,8 +470,15 @@ class LyncProtocolParser:
             frame_len = end + 2  # include NUL + checksum
             if len(buf) < frame_len:
                 return None, 0
-            frame = bytes(buf[:frame_len])
-            text = _ascii(frame[4:end])
+            payload = bytes(buf[4:end])
+            if cmd == RSP_MP3_OFF and b"\xff" in payload:
+                # Not an MP3 message: this is the unframed config block that
+                # tails the 0x0C dump -- FF-separated strings holding the
+                # device name, the model ("Lync 6" / "Lync 12") and the
+                # factory zone names. Mine it for the model.
+                model = _model_from_config(payload)
+                return (IdMsg(model) if model else None), frame_len
+            text = _ascii(payload)
             if cmd == RSP_MP3_FILE_NAME:
                 return Mp3Msg("file_name", text), frame_len
             if cmd == RSP_MP3_ARTIST:
